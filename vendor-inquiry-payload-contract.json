@@ -1,0 +1,100 @@
+{
+  "$comment": "DATA CONTRACT for UAB AI Vendor Inquiry form. The frontend POSTs a single JSON object of this shape to the backend endpoint (Power Automate HTTP trigger or Azure Function). One key per form field; flat schema, one Excel column per key. Booleans for checkboxes/acknowledgments. All string fields default to empty string when blank. Backend should treat 'meta.formVersion' as a contract version and reject on mismatch if desired.",
+
+  "request": {
+    "method": "POST",
+    "contentType": "application/json",
+    "headers": {
+      "X-Form-Secret": "<shared secret, optional; flow rejects if mismatch> — omit if you chose no abuse-resistance"
+    }
+  },
+
+  "payload": {
+    "meta": {
+      "formVersion": "1.0",
+      "submittedAtClient": "2026-06-01T16:05:00.000Z",
+      "role": "vendor",
+      "_comment_role": "'vendor' or 'uab'. Determines which contact fields are populated; the other set will be empty strings.",
+      "honeypot": "",
+      "_comment_honeypot": "Hidden field. If non-empty, treat as spam and discard. Always empty for real users."
+    },
+
+    "contact": {
+      "firstName": "Jane",
+      "lastName": "Smith",
+      "titleRole": "Account Executive",
+      "email": "jane@acmeai.com",
+      "_comment_email": "Business email when role=vendor, UAB email when role=uab.",
+      "phone": "+1 (205) 555-0100",
+
+      "companyName": "Acme AI, Inc.",
+      "_comment_companyName": "VENDOR only. Empty string when role=uab.",
+      "companyWebsite": "https://acmeai.com",
+      "_comment_companyWebsite": "VENDOR only. Empty when role=uab.",
+
+      "department": "",
+      "_comment_department": "UAB only. Empty when role=vendor.",
+      "blazerId": "",
+      "_comment_blazerId": "UAB only. Empty when role=vendor.",
+      "vendorContactName": "",
+      "_comment_vendorContactName": "UAB only, optional.",
+      "vendorContactEmail": "",
+      "_comment_vendorContactEmail": "UAB only, optional."
+    },
+
+    "product": {
+      "name": "AcmeAI Research Assistant",
+      "description": "Free-text, 2-3 sentences.",
+      "aiApproach": "Large Language Model (LLM)",
+      "_comment_aiApproach": "One of the select options, or empty if not chosen.",
+      "deploymentModel": "SaaS (cloud-hosted)",
+      "useCases": {
+        "_comment": "Each checkbox is an independent boolean. Backend may flatten to one column per case, or join the true ones into a single delimited string — your call.",
+        "researchDataAnalysis": true,
+        "clinicalHealthSciences": false,
+        "teachingLearning": false,
+        "administrativeAutomation": false,
+        "itOperationsSecurity": false,
+        "studentSuccessAdvising": false,
+        "grantsResearchAdmin": false,
+        "enterpriseCrossFunctional": false,
+        "marketingCommunications": false,
+        "studentAdmissionsEnrollment": false
+      }
+    },
+
+    "security": {
+      "processesData": "Yes - institutional data only",
+      "_comment_processesData": "One of the select options, or empty.",
+      "dataResidency": "United States only",
+      "tosDataUseNotes": "Free-text, optional."
+    },
+
+    "engagement": {
+      "preferredType": "Introductory overview (30 min)",
+      "_comment_preferredType": "Single radio: one value or empty.",
+      "existingRelationship": "No existing relationship",
+      "_comment_existingRelationship": "Single radio: one value or empty.",
+      "pricingModel": "Per-seat / per-user license",
+      "estimatedAnnualPrice": "$25-50K",
+      "_comment_estimatedAnnualPrice": "Slider label string. Index 0-6 maps to: <$25K, $25-50K, $50-100K, $100-150K, $150-250K, $250-500K, $500K+.",
+      "estimatedAnnualPriceIndex": 1,
+      "_comment_estimatedAnnualPriceIndex": "Raw 0-6 integer, in case you prefer sorting numerically.",
+      "additionalNotes": "Free-text, optional."
+    },
+
+    "acknowledgments": {
+      "_comment": "All four are required-true for a valid submission; backend should reject if any are false.",
+      "securityReview": true,
+      "accurateAndAuthorized": true,
+      "noUnsolicitedTerms": true,
+      "shareWithStakeholders": true
+    }
+  },
+
+  "responseExpectedFromBackend": {
+    "_comment": "Frontend shows success overlay ONLY on HTTP 2xx. Any non-2xx or network error shows an error state and keeps the form data so the user can retry. Return JSON below (or just a 200 with empty body).",
+    "ok": true,
+    "message": "Inquiry received"
+  }
+}

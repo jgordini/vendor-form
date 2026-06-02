@@ -1,0 +1,531 @@
+<!--
+  UAB AI Integration Hub - AI Vendor Inquiry Form (Joomla article body)
+  Styled to match the live AISI page house style: flat full-width sections
+  alternating white / smoke-gray-7, font-kulturista headings, card groupings
+  with rotating left-border accents, campus-green callouts. FA5 Pro + Alpine.js.
+  Assumes uab-tailwind.css, Font Awesome 5 Pro, and site typography load from the template.
+  Alpine is pulled from CDN below; if the template already loads Alpine, delete that one line.
+  Recommended Menu Item Page Class: layout-wide
+-->
+
+<!-- Alpine.js (remove if the template already provides it) -->
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+
+<!-- ============================================================
+     SUBMISSION CONFIG + DATA COLLECTOR
+     Set FORM_ENDPOINT to your backend (Power Automate HTTP trigger
+     URL, or Azure Function URL). The payload shape matches
+     vendor-inquiry-payload-contract.json exactly.
+     If you are NOT using a shared secret, leave FORM_SECRET ''.
+     ============================================================ -->
+<script>
+  const FORM_ENDPOINT = "REPLACE_WITH_BACKEND_URL"; // <-- backend dev fills this in
+  const FORM_SECRET   = "";                          // <-- optional; must match the flow's check
+  const FORM_VERSION  = "1.0";
+
+  function vendorForm() {
+    return {
+      role: 'vendor',
+      submitted: false,
+      sending: false,
+      errorMsg: '',
+      priceIdx: 0,
+      priceLabels: ['<$25K','$25-50K','$50-100K','$100-150K','$150-250K','$250-500K','$500K+'],
+      get isUAB() { return this.role === 'uab'; },
+
+      // Reads named fields from the form DOM into the contracted JSON shape.
+      collect(root) {
+        const v = (n) => { const el = root.querySelector(`[name="${n}"]`); return el ? el.value.trim() : ''; };
+        const checked = (n) => { const el = root.querySelector(`[name="${n}"]`); return !!(el && el.checked); };
+        const radio = (n) => { const el = root.querySelector(`[name="${n}"]:checked`); return el ? el.value : ''; };
+        return {
+          meta: {
+            formVersion: FORM_VERSION,
+            submittedAtClient: new Date().toISOString(),
+            role: this.role,
+            honeypot: v('hp_company_extra')
+          },
+          contact: {
+            firstName: v('firstName'), lastName: v('lastName'), titleRole: v('titleRole'),
+            email: v('email'), phone: v('phone'),
+            companyName: this.isUAB ? '' : v('companyName'),
+            companyWebsite: this.isUAB ? '' : v('companyWebsite'),
+            department: this.isUAB ? v('department') : '',
+            blazerId: this.isUAB ? v('blazerId') : '',
+            vendorContactName: this.isUAB ? v('vendorContactName') : '',
+            vendorContactEmail: this.isUAB ? v('vendorContactEmail') : ''
+          },
+          product: {
+            name: v('productName'), description: v('productDescription'),
+            aiApproach: v('aiApproach'), deploymentModel: v('deploymentModel'),
+            useCases: {
+              researchDataAnalysis: checked('uc_research'),
+              clinicalHealthSciences: checked('uc_clinical'),
+              teachingLearning: checked('uc_teaching'),
+              administrativeAutomation: checked('uc_admin'),
+              itOperationsSecurity: checked('uc_itops'),
+              studentSuccessAdvising: checked('uc_advising'),
+              grantsResearchAdmin: checked('uc_grants'),
+              enterpriseCrossFunctional: checked('uc_enterprise'),
+              marketingCommunications: checked('uc_marketing'),
+              studentAdmissionsEnrollment: checked('uc_admissions')
+            }
+          },
+          security: {
+            processesData: v('processesData'), dataResidency: v('dataResidency'),
+            tosDataUseNotes: v('tosNotes')
+          },
+          engagement: {
+            preferredType: radio('engType'), existingRelationship: radio('rel'),
+            pricingModel: v('pricingModel'),
+            estimatedAnnualPrice: this.priceLabels[this.priceIdx],
+            estimatedAnnualPriceIndex: this.priceIdx,
+            additionalNotes: v('additionalNotes')
+          },
+          acknowledgments: {
+            securityReview: checked('ack_review'),
+            accurateAndAuthorized: checked('ack_accurate'),
+            noUnsolicitedTerms: checked('ack_terms'),
+            shareWithStakeholders: checked('ack_share')
+          }
+        };
+      },
+
+      // Returns the first invalid required field element (DOM order), or null if all valid.
+      // Role-aware: vendor fields required only when !isUAB, UAB fields only when isUAB.
+      validate(root) {
+        // Clear any prior highlights.
+        root.querySelectorAll('.uab-invalid').forEach(el => el.classList.remove('uab-invalid'));
+
+        const req = ['firstName','lastName','titleRole','email'];
+        if (this.isUAB) { req.push('department','blazerId'); }
+        else { req.push('companyName','companyWebsite'); }
+        req.push('productName','productDescription','processesData');
+
+        // Simple value-bearing fields, checked in this order.
+        for (const name of req) {
+          const el = root.querySelector(`[name="${name}"]`);
+          if (el && !el.value.trim()) return el;
+        }
+        // Use-case checkbox group: at least one checked.
+        const ucBoxes = root.querySelectorAll('[name^="uc_"]');
+        if (ucBoxes.length && ![...ucBoxes].some(c => c.checked)) return ucBoxes[0];
+        // Preferred Engagement Type radio: one selected.
+        const engBoxes = root.querySelectorAll('[name="engType"]');
+        if (engBoxes.length && ![...engBoxes].some(r => r.checked)) return engBoxes[0];
+
+        return null;
+      },
+
+      async submit(ev) {
+        const root = ev.target.closest('.uab-vendor-form');
+        const data = this.collect(root);
+
+        // Honeypot: silently pretend success, send nothing.
+        if (data.meta.honeypot) { this.submitted = true; return; }
+
+        // Required-field validation: highlight + scroll to first missing.
+        const bad = this.validate(root);
+        if (bad) {
+          this.errorMsg = 'Please complete the required fields marked with an asterisk.';
+          bad.classList.add('uab-invalid');
+          const target = bad.closest('.tw-flex.tw-flex-col') || bad;
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (typeof bad.focus === 'function') { try { bad.focus({ preventScroll: true }); } catch (e) {} }
+          return;
+        }
+
+        // Required acknowledgments (the three non-optional ones).
+        const a = data.acknowledgments;
+        if (!a.securityReview || !a.accurateAndAuthorized || !a.noUnsolicitedTerms || !a.shareWithStakeholders) {
+          this.errorMsg = 'Please confirm all four acknowledgments before submitting.';
+          return;
+        }
+
+        this.errorMsg = '';
+        this.sending = true;
+        try {
+          const headers = { 'Content-Type': 'application/json' };
+          if (FORM_SECRET) headers['X-Form-Secret'] = FORM_SECRET;
+          const res = await fetch(FORM_ENDPOINT, { method: 'POST', headers, body: JSON.stringify(data) });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          this.submitted = true;
+          root.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } catch (e) {
+          this.errorMsg = 'Something went wrong submitting your inquiry. Please try again, or contact UAB IT directly.';
+        } finally {
+          this.sending = false;
+        }
+      }
+    };
+  }
+</script>
+
+<style>
+  [x-cloak]{display:none!important}
+  /* Match AISI: font-kulturista shim (the CSS exposes tw-font-serif, but the live AISI page uses this) */
+  .font-kulturista { font-family:"kulturista-web", Georgia, "Times New Roman", serif !important; }
+  /* Raw form-control styling not covered by the reference page (it has no form controls) */
+  .uab-vendor-form input[type="text"],
+  .uab-vendor-form input[type="email"],
+  .uab-vendor-form input[type="url"],
+  .uab-vendor-form input[type="tel"],
+  .uab-vendor-form select,
+  .uab-vendor-form textarea {
+    width:100%; appearance:none;
+    transition:border-color .15s, box-shadow .15s, background .15s;
+  }
+  .uab-vendor-form input:focus,
+  .uab-vendor-form select:focus,
+  .uab-vendor-form textarea:focus {
+    border-color:#1A5632; box-shadow:0 0 0 3px rgba(26,86,50,.12); outline:none;
+  }
+  .uab-vendor-form select {
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23808285' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+    background-repeat:no-repeat; background-position:right 12px center; padding-right:36px; cursor:pointer;
+  }
+  .uab-vendor-form textarea { resize:vertical; }
+  .uab-vendor-form input[type="checkbox"],
+  .uab-vendor-form input[type="radio"],
+  .uab-vendor-form input[type="range"] { accent-color:#1A5632; cursor:pointer; }
+  .uab-vendor-form input[type="range"] { width:100%; height:4px; }
+  /* interaction affordances (no tw-transition-* in this build) */
+  .uab-vendor-form .uab-choice { transition:border-color .15s, background .15s; }
+  .uab-vendor-form .uab-choice:hover { border-color:#1A5632; background:#DDE6E0; }
+  .uab-vendor-form .uab-submit { transition:background .15s, transform .1s; }
+  .uab-vendor-form .uab-submit:hover { transform:translateY(-1px); }
+  .uab-vendor-form .uab-role-btn { transition:all .15s; }
+  .uab-vendor-form .u-req { color:#C0392B; margin-left:2px; }
+  /* Required-field validation highlight */
+  .uab-vendor-form .uab-invalid { border-color:#C0392B !important; box-shadow:0 0 0 3px rgba(192,57,43,.15) !important; }
+  .uab-vendor-form input[type="checkbox"].uab-invalid,
+  .uab-vendor-form input[type="radio"].uab-invalid { outline:2px solid #C0392B; outline-offset:3px; box-shadow:none !important; }
+  /* Tight 2-col grid for the use-case checkboxes (the brand grid's 2.5rem gap is too wide here) */
+  .uab-vendor-form .uab-checkbox-grid { display:grid; grid-template-columns:1fr; gap:.625rem; }
+  @media (min-width:768px){ .uab-vendor-form .uab-checkbox-grid { grid-template-columns:repeat(2, minmax(0,1fr)); } }
+</style>
+
+<div class="uab-vendor-form"
+     x-data="vendorForm()">
+
+  <!-- Intro section -->
+  <div class="tw-bg-white">
+    <div class="tw-max-w-7xl tw-mx-auto">
+      <h2 class="tw-text-uab-green tw-text-4xl tw-font-bold tw-mb-4 font-kulturista">AI Vendor Inquiry Form</h2>
+      <p class="tw-text-lg tw-leading-relaxed tw-mb-4 tw-text-gray-700">
+        This form provides an initial step to help connect each request with the appropriate review process and stakeholders, based on the use case and timing.
+      </p>
+
+      <!-- Notice callout (AISI style) -->
+      <div class="tw-bg-campus-green-15 tw-p-6 tw-rounded-lg tw-border-l-4 tw-border-campus-green tw-flex tw-items-start tw-gap-4 tw-mb-6">
+        <i class="fal fa-info-circle tw-text-campus-green tw-text-2xl tw-mt-1 tw-flex-shrink-0" aria-hidden="true"></i>
+        <p class="tw-text-base tw-leading-relaxed tw-text-gray-800 tw-mb-0">
+          <strong class="tw-text-uab-green">Before you submit:</strong> This submission is the primary entry point for coordinating AI vendor requests at UAB. Depending on the use case, additional review (e.g., data, research, security) may be part of the process.
+        </p>
+      </div>
+
+      <!-- Role selector -->
+      <div class="tw-flex tw-items-center tw-flex-wrap tw-gap-4 tw-pb-2">
+        <div aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden">
+          <label>Company (leave blank)<input type="text" name="hp_company_extra" tabindex="-1" autocomplete="off"></label>
+        </div>
+        <span class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide tw-flex-shrink-0">I am a:</span>
+        <div class="tw-flex tw-flex-wrap tw-gap-3">
+          <button type="button"
+                  class="uab-role-btn tw-flex tw-items-center tw-gap-2 tw-px-5 tw-py-2 tw-rounded tw-border tw-text-sm"
+                  :class="!isUAB ? 'is-active tw-bg-uab-green tw-border-uab-green tw-text-white tw-font-bold' : 'tw-bg-white tw-border-uab-green tw-text-uab-green tw-font-bold hover:tw-bg-uab-green-15'"
+                  @click="role='vendor'">
+            <i class="fal fa-building" aria-hidden="true"></i> Vendor / External Partner
+          </button>
+          <button type="button"
+                  class="uab-role-btn tw-flex tw-items-center tw-gap-2 tw-px-5 tw-py-2 tw-rounded tw-border tw-text-sm"
+                  :class="isUAB ? 'is-active tw-bg-uab-green tw-border-uab-green tw-text-white tw-font-bold' : 'tw-bg-white tw-border-uab-green tw-text-uab-green tw-font-bold hover:tw-bg-uab-green-15'"
+                  @click="role='uab'">
+            <i class="fal fa-user-graduate" aria-hidden="true"></i> UAB Faculty, Staff, or Researcher
+          </button>
+        </div>
+        <span class="tw-text-sm tw-text-gray-700" style="font-style:italic"
+              x-text="isUAB ? 'Submitting an AI tool request or inquiry on behalf of a UAB unit' : 'Submitting on behalf of an AI product or service'"></span>
+      </div>
+    </div>
+  </div>
+
+  <div x-show="!submitted">
+
+    <!-- Section 1: Contact (tinted) -->
+    <div class="tw-bg-smoke-gray-7 tw-py-12 tw-px-4">
+      <div class="tw-max-w-7xl tw-mx-auto">
+        <h2 class="tw-flex tw-items-center tw-text-uab-green tw-text-2xl tw-font-bold tw-mb-6 font-kulturista">
+          <span class="tw-inline-flex tw-items-center tw-justify-center tw-bg-uab-green tw-text-white tw-text-xs tw-font-bold tw-rounded tw-mr-2" style="width:24px;height:24px">1</span>
+          <span x-text="isUAB ? 'UAB Contact Information' : 'Vendor Information'"></span>
+        </h2>
+        <div class="tw-bg-white tw-p-8 tw-rounded tw-shadow-md tw-border-l-4 tw-border-campus-green">
+          <div class="uab-grid-two-across">
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">First Name <span class="u-req">*</span></label>
+              <input name="firstName" type="text" placeholder="Jane" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Last Name <span class="u-req">*</span></label>
+              <input name="lastName" type="text" placeholder="Smith" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Title / Role <span class="u-req">*</span></label>
+              <input name="titleRole" type="text" :placeholder="isUAB ? 'e.g., Associate Professor, IT Manager' : 'Account Executive'" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" x-show="!isUAB">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Company Name <span class="u-req">*</span></label>
+              <input name="companyName" type="text" placeholder="Acme AI, Inc." class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" x-show="isUAB" x-cloak>
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Department / School <span class="u-req">*</span></label>
+              <input name="department" type="text" placeholder="e.g., School of Medicine, UAB IT" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide"><span x-text="isUAB ? 'UAB Email' : 'Business Email'"></span> <span class="u-req">*</span></label>
+              <input name="email" type="email" :placeholder="isUAB ? 'blazerid@uab.edu' : 'jane@acmeai.com'" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Phone Number</label>
+              <input name="phone" type="tel" placeholder="+1 (205) 555-0100" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" x-show="!isUAB" style="grid-column:1 / -1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Company Website <span class="u-req">*</span></label>
+              <input name="companyWebsite" type="url" placeholder="https://acmeai.com" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" x-show="isUAB" x-cloak style="grid-column:1 / -1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">BlazerID <span class="u-req">*</span></label>
+              <input name="blazerId" type="text" placeholder="e.g., jsmith123" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+              <span class="tw-text-xs tw-text-gray-700 tw-leading-snug">Used to route your inquiry to the appropriate IT governance contact.</span>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" x-show="isUAB" x-cloak>
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Vendor Contact Name</label>
+              <input name="vendorContactName" type="text" placeholder="e.g., Jane Smith" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+              <span class="tw-text-xs tw-text-gray-700 tw-leading-snug">If you are already in contact with a vendor representative.</span>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" x-show="isUAB" x-cloak>
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Vendor Contact Email</label>
+              <input name="vendorContactEmail" type="email" placeholder="e.g., jane@acmeai.com" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Section 2: Product (white) -->
+    <div class="tw-bg-white tw-py-12 tw-px-4">
+      <div class="tw-max-w-7xl tw-mx-auto">
+        <h2 class="tw-flex tw-items-center tw-text-uab-green tw-text-2xl tw-font-bold tw-mb-6 font-kulturista">
+          <span class="tw-inline-flex tw-items-center tw-justify-center tw-bg-uab-green tw-text-white tw-text-xs tw-font-bold tw-rounded tw-mr-2" style="width:24px;height:24px">2</span>
+          Product / Service
+        </h2>
+        <div class="tw-bg-white tw-p-8 tw-rounded tw-shadow-md tw-border-l-4 tw-border-loyal-yellow">
+          <div class="uab-grid-two-across">
+            <div class="tw-flex tw-flex-col tw-gap-1" style="grid-column:1 / -1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Product or Service Name <span class="u-req">*</span></label>
+              <input name="productName" type="text" placeholder="e.g., AcmeAI Research Assistant" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" style="grid-column:1 / -1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Brief Description <span class="u-req">*</span></label>
+              <textarea name="productDescription" placeholder="Describe your product's core capabilities in 2-3 sentences. What problem does it solve? Who is the intended user?" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white" style="min-height:96px"></textarea>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Primary AI/ML Approach</label>
+              <select name="aiApproach" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+                <option value="" disabled selected>Select one</option>
+                <option>Large Language Model (LLM)</option>
+                <option>Machine Learning / Predictive Analytics</option>
+                <option>Computer Vision</option>
+                <option>Natural Language Processing (NLP)</option>
+                <option>Robotic Process Automation (RPA)</option>
+                <option>Generative AI (non-LLM)</option>
+                <option>AI-assisted workflow / copilot</option>
+                <option>Other / Hybrid</option>
+              </select>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Deployment Model</label>
+              <select name="deploymentModel" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+                <option value="" disabled selected>Select one</option>
+                <option>SaaS (cloud-hosted)</option>
+                <option>On-premises / self-hosted</option>
+                <option>Hybrid (cloud + on-prem)</option>
+                <option>Azure / AWS GovCloud</option>
+                <option>Microsoft GCC High</option>
+                <option>Private cloud / dedicated tenant</option>
+              </select>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" style="grid-column:1 / -1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Intended Use Cases at UAB <span class="u-req">*</span> <span class="tw-text-xs tw-font-normal tw-text-gray-700" style="text-transform:none;letter-spacing:0">(select all that apply)</span></label>
+              <div class="uab-checkbox-grid" style="margin-top:2px">
+                <label class="uab-choice tw-flex tw-items-start tw-gap-2 tw-px-3 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm tw-leading-snug"><input type="checkbox" name="uc_research" style="margin-top:2px;flex-shrink:0"><span>Research &amp; Data Analysis</span></label>
+                <label class="uab-choice tw-flex tw-items-start tw-gap-2 tw-px-3 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm tw-leading-snug"><input type="checkbox" name="uc_clinical" style="margin-top:2px;flex-shrink:0"><span>Clinical / Health Sciences</span></label>
+                <label class="uab-choice tw-flex tw-items-start tw-gap-2 tw-px-3 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm tw-leading-snug"><input type="checkbox" name="uc_teaching" style="margin-top:2px;flex-shrink:0"><span>Teaching &amp; Learning</span></label>
+                <label class="uab-choice tw-flex tw-items-start tw-gap-2 tw-px-3 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm tw-leading-snug"><input type="checkbox" name="uc_admin" style="margin-top:2px;flex-shrink:0"><span>Administrative Automation</span></label>
+                <label class="uab-choice tw-flex tw-items-start tw-gap-2 tw-px-3 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm tw-leading-snug"><input type="checkbox" name="uc_itops" style="margin-top:2px;flex-shrink:0"><span>IT Operations / Security</span></label>
+                <label class="uab-choice tw-flex tw-items-start tw-gap-2 tw-px-3 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm tw-leading-snug"><input type="checkbox" name="uc_advising" style="margin-top:2px;flex-shrink:0"><span>Student Success / Advising</span></label>
+                <label class="uab-choice tw-flex tw-items-start tw-gap-2 tw-px-3 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm tw-leading-snug"><input type="checkbox" name="uc_grants" style="margin-top:2px;flex-shrink:0"><span>Grants / Research Administration</span></label>
+                <label class="uab-choice tw-flex tw-items-start tw-gap-2 tw-px-3 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm tw-leading-snug"><input type="checkbox" name="uc_enterprise" style="margin-top:2px;flex-shrink:0"><span>Enterprise / Cross-functional</span></label>
+                <label class="uab-choice tw-flex tw-items-start tw-gap-2 tw-px-3 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm tw-leading-snug"><input type="checkbox" name="uc_marketing" style="margin-top:2px;flex-shrink:0"><span>Marketing &amp; Communications</span></label>
+                <label class="uab-choice tw-flex tw-items-start tw-gap-2 tw-px-3 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm tw-leading-snug"><input type="checkbox" name="uc_admissions" style="margin-top:2px;flex-shrink:0"><span>Student Admissions / Enrollment</span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Section 3: Security & Compliance (tinted) -->
+    <div class="tw-bg-smoke-gray-7 tw-py-12 tw-px-4">
+      <div class="tw-max-w-7xl tw-mx-auto">
+        <h2 class="tw-flex tw-items-center tw-text-uab-green tw-text-2xl tw-font-bold tw-mb-6 font-kulturista">
+          <span class="tw-inline-flex tw-items-center tw-justify-center tw-bg-uab-green tw-text-white tw-text-xs tw-font-bold tw-rounded tw-mr-2" style="width:24px;height:24px">3</span>
+          Security &amp; Compliance
+        </h2>
+        <div class="tw-bg-white tw-p-8 tw-rounded tw-shadow-md tw-border-l-4 tw-border-uab-green">
+          <div class="uab-grid-two-across">
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Does the product process or store data? <span class="u-req">*</span></label>
+              <select name="processesData" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+                <option value="" disabled selected>Select one</option>
+                <option>Yes - institutional data only</option>
+                <option>Yes - may include sensitive/regulated data</option>
+                <option>No - UI/workflow only, no data retention</option>
+                <option>Unsure / configurable</option>
+              </select>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Data residency</label>
+              <select name="dataResidency" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+                <option value="" disabled selected>Select one</option>
+                <option>United States only</option>
+                <option>US + FedRAMP-authorized regions</option>
+                <option>EU/EEA</option>
+                <option>Multi-region / configurable</option>
+                <option>Not applicable</option>
+              </select>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" style="grid-column:1 / -1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Terms of Service / Data Use notes</label>
+              <textarea name="tosNotes" placeholder="Note any relevant provisions: data training opt-outs, third-party sub-processors, data deletion SLAs, or country-of-origin concerns." class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white" style="min-height:72px"></textarea>
+              <span class="tw-text-xs tw-text-gray-700 tw-leading-snug">UAB IT flags tools with overseas data processing or non-standard data use terms for additional review.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Section 4: Engagement (white) -->
+    <div class="tw-bg-white tw-py-12 tw-px-4">
+      <div class="tw-max-w-7xl tw-mx-auto">
+        <h2 class="tw-flex tw-items-center tw-text-uab-green tw-text-2xl tw-font-bold tw-mb-6 font-kulturista">
+          <span class="tw-inline-flex tw-items-center tw-justify-center tw-bg-uab-green tw-text-white tw-text-xs tw-font-bold tw-rounded tw-mr-2" style="width:24px;height:24px">4</span>
+          Engagement Details
+        </h2>
+        <div class="tw-bg-white tw-p-8 tw-rounded tw-shadow-md tw-border-l-4 tw-border-campus-green">
+          <div class="uab-grid-two-across">
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Preferred Engagement Type <span class="u-req">*</span></label>
+              <div class="tw-flex tw-flex-col tw-gap-2">
+                <label class="uab-choice tw-flex tw-items-center tw-gap-2 tw-px-4 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm"><input type="radio" name="engType" value="Introductory overview (30 min)"><span>Introductory overview (30 min)</span></label>
+                <label class="uab-choice tw-flex tw-items-center tw-gap-2 tw-px-4 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm"><input type="radio" name="engType" value="Product demonstration"><span>Product demonstration</span></label>
+                <label class="uab-choice tw-flex tw-items-center tw-gap-2 tw-px-4 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm"><input type="radio" name="engType" value="Pilot / proof-of-concept proposal"><span>Pilot / proof-of-concept proposal</span></label>
+                <label class="uab-choice tw-flex tw-items-center tw-gap-2 tw-px-4 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm"><input type="radio" name="engType" value="Pricing & contract discussion"><span>Pricing &amp; contract discussion</span></label>
+              </div>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Do you have an existing UAB relationship?</label>
+              <div class="tw-flex tw-flex-col tw-gap-2">
+                <label class="uab-choice tw-flex tw-items-center tw-gap-2 tw-px-4 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm"><input type="radio" name="rel" value="No existing relationship"><span>No existing relationship</span></label>
+                <label class="uab-choice tw-flex tw-items-center tw-gap-2 tw-px-4 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm"><input type="radio" name="rel" value="Yes - department-level contact"><span>Yes - department-level contact</span></label>
+                <label class="uab-choice tw-flex tw-items-center tw-gap-2 tw-px-4 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm"><input type="radio" name="rel" value="Yes - prior UAB IT engagement"><span>Yes - prior UAB IT engagement</span></label>
+                <label class="uab-choice tw-flex tw-items-center tw-gap-2 tw-px-4 tw-py-2 tw-border tw-border-smoke-gray-33 tw-rounded-lg tw-text-sm"><input type="radio" name="rel" value="Yes - active UAB contract"><span>Yes - active UAB contract</span></label>
+              </div>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" style="grid-column:1 / -1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Estimated institutional pricing model</label>
+              <select name="pricingModel" class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white">
+                <option value="" disabled selected>Select one</option>
+                <option>Per-seat / per-user license</option>
+                <option>Enterprise / campus-wide flat rate</option>
+                <option>Usage-based (API calls, tokens, etc.)</option>
+                <option>Departmental / school-level license</option>
+                <option>Grant-funded / project-based</option>
+                <option>Freemium with paid tiers</option>
+                <option>Prefer to discuss</option>
+              </select>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" style="grid-column:1 / -1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Estimated annual list price for UAB <span style="text-transform:none;letter-spacing:0;font-weight:400">(~25,000 users)</span></label>
+              <div class="tw-flex tw-items-center tw-gap-3">
+                <input type="range" min="0" max="6" x-model.number="priceIdx">
+                <span class="tw-text-sm tw-font-semibold tw-text-uab-green tw-bg-uab-green-15 tw-rounded" style="min-width:84px;text-align:center;padding:2px 8px;white-space:nowrap;flex-shrink:0" x-text="priceLabels[priceIdx]"></span>
+              </div>
+              <div class="tw-flex tw-justify-between tw-text-xs tw-text-gray-700" style="margin-top:6px">
+                <span>&lt;$25K</span><span>$25-100K</span><span>$100-250K</span><span>$250K+</span>
+              </div>
+            </div>
+            <div class="tw-flex tw-flex-col tw-gap-1" style="grid-column:1 / -1">
+              <label class="tw-text-xs tw-font-semibold tw-text-smoke-gray tw-uppercase tw-tracking-wide">Additional context or notes</label>
+              <textarea name="additionalNotes" placeholder="Anything else UAB IT should know? Reference accounts at peer R1 institutions, integration with existing UAB platforms (Banner, Workday, Canvas, ServiceNow), or research security considerations are all helpful." class="tw-px-4 tw-py-2 tw-text-sm tw-border tw-border-smoke-gray-33 tw-rounded-md tw-bg-white" style="min-height:80px"></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Section 5: Acknowledgments (tinted) -->
+    <div class="tw-bg-smoke-gray-7 tw-py-12 tw-px-4">
+      <div class="tw-max-w-7xl tw-mx-auto">
+        <h2 class="tw-flex tw-items-center tw-text-uab-green tw-text-2xl tw-font-bold tw-mb-6 font-kulturista">
+          <span class="tw-inline-flex tw-items-center tw-justify-center tw-bg-uab-green tw-text-white tw-text-xs tw-font-bold tw-rounded tw-mr-2" style="width:24px;height:24px">5</span>
+          Acknowledgments
+        </h2>
+        <div class="tw-bg-campus-green-15 tw-p-8 tw-rounded-lg tw-border-l-4 tw-border-campus-green">
+          <div class="tw-flex tw-items-center tw-gap-2 tw-text-base tw-font-semibold tw-text-uab-green tw-mb-4">
+            <i class="fal fa-lock" aria-hidden="true"></i> UAB IT Vendor Engagement Requirements
+          </div>
+          <div class="tw-flex tw-flex-col tw-gap-3">
+            <label class="tw-flex tw-items-start tw-gap-2 tw-text-base tw-leading-relaxed tw-text-gray-800"><input type="checkbox" name="ack_review" style="margin-top:4px;flex-shrink:0"><span>I understand that UAB IT will conduct an independent security and compliance review before approving any pilot, purchase, or institutional deployment.</span> <span class="u-req">*</span></label>
+            <label class="tw-flex tw-items-start tw-gap-2 tw-text-base tw-leading-relaxed tw-text-gray-800"><input type="checkbox" name="ack_accurate" style="margin-top:4px;flex-shrink:0"><span x-text="isUAB ? 'I confirm that the information provided is accurate and that I am submitting this inquiry on behalf of my UAB unit or research group.' : 'I confirm that the information provided above is accurate and that I am authorized to represent this company in vendor discussions.'"></span> <span class="u-req">*</span></label>
+            <label class="tw-flex tw-items-start tw-gap-2 tw-text-base tw-leading-relaxed tw-text-gray-800"><input type="checkbox" name="ack_terms" style="margin-top:4px;flex-shrink:0"><span>I acknowledge that UAB IT does not enter into NDAs or click-through agreements without prior legal review, and that unsolicited contract terms will not be considered binding.</span> <span class="u-req">*</span></label>
+            <label class="tw-flex tw-items-start tw-gap-2 tw-text-base tw-leading-relaxed tw-text-gray-800"><input type="checkbox" name="ack_share" style="margin-top:4px;flex-shrink:0"><span>I consent to UAB IT sharing this submission with relevant academic unit stakeholders if a use case warrants it.</span> <span class="u-req">*</span></label>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Submit (white) -->
+    <div class="tw-bg-white tw-py-12 tw-px-4">
+      <div class="tw-max-w-7xl tw-mx-auto">
+        <div x-show="errorMsg" x-cloak class="tw-bg-loyal-yellow-15 tw-border-l-4 tw-border-loyal-yellow tw-p-4 tw-rounded tw-mb-5 tw-text-sm tw-text-gray-800" x-text="errorMsg"></div>
+        <div class="tw-flex tw-items-center tw-justify-between tw-flex-wrap tw-gap-5">
+        <p class="tw-text-base tw-leading-relaxed tw-text-gray-700 tw-mb-0 tw-max-w-xl">Submissions are reviewed by the UAB IT AI Governance team. Response time is typically 10-15 business days. Not all submissions will receive a meeting invitation.</p>
+        <button type="button" @click="submit($event)" :disabled="sending"
+                class="uab-submit tw-inline-flex tw-items-center tw-gap-2 tw-bg-uab-green tw-text-white tw-font-bold tw-px-6 tw-py-3 tw-rounded hover:tw-bg-dragons-lair-green focus:tw-ring-2 focus:tw-ring-uab-green" style="flex-shrink:0" :style="sending ? 'opacity:.6;cursor:wait' : ''">
+          <span x-text="sending ? 'Submitting...' : 'Submit Inquiry'"></span> <i class="fal" :class="sending ? 'fa-spinner fa-spin' : 'fa-arrow-right'" aria-hidden="true"></i>
+        </button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Success state -->
+  <div x-show="submitted" x-cloak class="tw-bg-white tw-py-16 tw-px-4">
+    <div class="tw-max-w-7xl tw-mx-auto" style="text-align:center">
+      <div class="tw-bg-uab-green tw-rounded tw-flex tw-items-center tw-justify-center tw-text-3xl tw-text-white tw-mx-auto tw-mb-5" style="width:64px;height:64px">
+        <i class="fal fa-check" aria-hidden="true"></i>
+      </div>
+      <h2 class="tw-text-uab-green tw-text-4xl tw-font-bold tw-mb-2 font-kulturista">Inquiry Received</h2>
+      <p class="tw-text-lg tw-leading-relaxed tw-text-gray-700 tw-max-w-xl tw-mx-auto">Thank you. Your submission has been logged with UAB IT's AI Governance team. If your solution aligns with a current need, a member of our team will be in touch within 10-15 business days.</p>
+    </div>
+  </div>
+
+  <!-- Page footer -->
+  <div class="tw-bg-smoke-gray-7 tw-py-6 tw-px-4">
+    <div class="tw-max-w-7xl tw-mx-auto tw-text-center tw-text-xs tw-text-gray-700">
+      University of Alabama at Birmingham - AI Integration Hub &nbsp;|&nbsp; AI Governance Office &nbsp;|&nbsp; uab.edu/ai
+    </div>
+  </div>
+</div>
